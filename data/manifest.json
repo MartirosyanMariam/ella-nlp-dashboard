@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-03T10:14:31.313Z",
+  "generated": "2026-12-03T10:14:59.617Z",
   "runs": [
     {
       "file": "data/backend-dataset-001.tgz",
@@ -96,6 +96,12 @@
       "name": "backend-remote-results-2026-10-22-data-001.out",
       "date": "2026-10-22",
       "bytes": 6161138
+    },
+    {
+      "file": "data/backend-remote-results-2026-11-19-data-001.out",
+      "name": "backend-remote-results-2026-11-19-data-001.out",
+      "date": "2026-11-19",
+      "bytes": 14563691
     }
   ]
 }
