@@ -230,7 +230,6 @@ window.addEventListener('scroll',()=>{
   .b-ok{background:var(--green-bg);color:var(--green)}
   .b-err{background:var(--red-bg);color:var(--red)}
   .b-504{background:var(--amber-bg);color:var(--amber)}
-  .b-500{background:var(--red-bg);color:var(--red)}
   .b-cont{background:var(--blue-bg);color:var(--blue)}
   .b-slow{background:var(--blue-bg);color:var(--blue)}
   .b-absent{background:var(--surface2);color:var(--text-3);border:1px dashed var(--border-md)}
@@ -517,7 +516,7 @@ window.addEventListener('scroll',()=>{
     <div class="col-2" style="margin-bottom:14px;">
       <!-- 4c: Failure patterns -->
       <div class="card">
-        <div class="card-title">Failure patterns <span class="tip-i" data-tip="Silent = content step reported no error but produced zero segments. Cascade = both content and assembly errored on the same testcase.">?</span></div>
+        <div class="card-title">Failure patterns <span class="tip-i" data-tip="Each failed testcase counts once, at the earliest stage that failed. Silent = no segments and no error. Slow tests are not failures.">?</span></div>
         <div id="failure-patterns" class="bar-rows"></div>
       </div>
       <!-- 4a: Error / issue type donut -->
@@ -529,13 +528,8 @@ window.addEventListener('scroll',()=>{
         </div>
       </div>
     </div>
-    <!-- Row 2: CEFR + Language pair -->
-    <div class="col-2">
-      <!-- 4b: CEFR -->
-      <div class="card">
-        <div class="card-title">Error rate by CEFR <span class="tip-i" data-tip="Stacked bar: green = pass, red = fail. Click a bar to see the testcases.">?</span></div>
-        <div style="position:relative;height:160px;"><canvas id="cefrChart"></canvas><noscript><p style="font-size:11px;color:var(--text-3);margin-top:6px;">Enable JavaScript to view chart.</p></noscript></div>
-      </div>
+    <!-- Row 2: Language pair -->
+    <div>
       <!-- 4d: Language pair -->
       <div class="card">
         <div class="card-title">Error rate by language pair <span class="tip-i" data-tip="All pairs, sorted by volume. Red >15%, amber 5–15%, green <5%. Click a bar to see affected testcases. Scrolls if there are more than ~7 pairs.">?</span></div>
@@ -684,6 +678,9 @@ window.addEventListener('scroll',()=>{
         <option value="content-err">Content step error</option>
         <option value="segment-0-err">Segment 0 error</option>
         <option value="later-segment-err">Later-segment error</option>
+        <option value="segment-unknown-err">Segment error, number unknown</option>
+        <option value="audio-err">Audio error</option>
+        <option value="unknown-err">Unknown stage error</option>
       </select>
       <select id="cf-bucket">
         <option value="">All lengths</option>
@@ -1560,11 +1557,9 @@ function buildComparison(runs){
 // filtering lines up with the single-run breakdown.
 function tcStage(tc){
   if(!tc)return null;
-  if(tc.isSlow)return'slow';
-  if(tc.hasContentStepError)return'content-err';
-  if(tc.hasError&&tc.seg0Time==null)return'segment-0-err';
-  if(tc.hasError)return'later-segment-err';
-  return'pass';
+  if(!tc.hasError)return tc.isSlow?'slow':'pass';
+  if(tc.failStage!=='segment')return tc.failStage+'-err';
+  return tc.failSeg==null?'segment-unknown-err':tc.failSeg===0?'segment-0-err':'later-segment-err';
 }
 
 // Content-length cohort — the Slack discussion repeatedly groups failures by
@@ -1703,6 +1698,7 @@ function renderCmpSummaryGrid(){
     const n=r.results.length,pass=r.results.filter(x=>!x.hasError).length,rate=n?pass/n:0;
     return{v:fp(rate),s:`${pass}/${n} passed`,color:rate<0.85?'var(--red)':'var(--green)'};
   })});
+  rows.push({label:'Slow, without errors',accent:'blue',cells:cmpScoped.map(r=>({v:r.results.filter(x=>x.isSlow).length}))});
   rows.push({label:'Median Total E2E',accent:'amber',cells:cmpScoped.map(r=>({v:fmt(med(r.results.map(x=>x.totalTime).filter(v=>v!=null)))}))});
   rows.push({label:'P90 Total E2E',accent:'amber',cells:cmpScoped.map(r=>({v:fmt(pct(r.results.map(x=>x.totalTime).filter(v=>v!=null),90))}))});
   rows.push({label:'Median Content Ready',accent:'purple',cells:cmpScoped.map(r=>({v:fmt(med(r.results.map(x=>x.contentReadyTime).filter(v=>v!=null)))}))});
@@ -1733,7 +1729,7 @@ function populateCmpFilterOptions(){
   const segList=[...segCounts].sort((a,b)=>a-b);
   document.getElementById('cf-segs').innerHTML='<option value="">All seg counts</option>'+segList.map(n=>`<option value="${n}">${n} seg${n!==1?'s':''}</option>`).join('');
   const errList=[...errTypes].sort();
-  document.getElementById('cf-errtype').innerHTML='<option value="">All error types</option>'+errList.map(t=>`<option value="${t}">${t==='slow'?'Slow processing':t}</option>`).join('');
+  document.getElementById('cf-errtype').innerHTML='<option value="">All error types</option>'+errList.map(t=>`<option value="${t}">${t}</option>`).join('');
   const langList=[...langs].sort();
   document.getElementById('cf-exclude-lang').innerHTML='<option value="">Exclude language…</option>'+langList.map(l=>`<option value="${l}">${l}</option>`).join('');
 }
@@ -1792,15 +1788,17 @@ function renderCmpStageStrip(){
   const stages=rows.map(r=>tcStage(r.perRun.filter(Boolean).slice(-1)[0]));
   const n=stages.length;
   const cnt=k=>stages.filter(s=>s===k).length;
-  const pass=cnt('pass'),slow=cnt('slow'),cErr=cnt('content-err'),s0Err=cnt('segment-0-err'),laterErr=cnt('later-segment-err');
+  const pass=cnt('pass'),slow=cnt('slow'),cErr=cnt('content-err'),s0Err=cnt('segment-0-err'),laterErr=cnt('later-segment-err'),unkErr=cnt('segment-unknown-err')+cnt('unknown-err'),audioErr=cnt('audio-err');
   document.getElementById('cmp-stage-istrip').innerHTML=istrip([
     {v:n,l:'testcases in this cohort'},
-    {v:fp(n?pass/n:0),l:'pass rate (latest run)',c:'var(--green)'},
+    {v:fp(n?(pass+slow)/n:0),l:'pass rate (latest run, incl. slow)',c:'var(--green)'},
     {v:fp(n?s0Err/n:0),l:'segment 0 fail rate',c:s0Err?'var(--red)':'var(--text-3)'},
     {v:s0Err,l:'segment 0 errors',c:s0Err?'var(--red)':'var(--text-3)'},
     {v:cErr,l:'content-step errors',c:cErr?'var(--red)':'var(--text-3)'},
     {v:laterErr,l:'later-segment errors',c:laterErr?'var(--red)':'var(--text-3)'},
-    {v:slow,l:'slow',c:slow?'var(--amber)':'var(--text-3)'},
+    {v:audioErr,l:'audio errors',c:audioErr?'var(--red)':'var(--text-3)'},
+    ...(unkErr?[{v:unkErr,l:'errors at unknown stage / segment',c:'var(--red)'}]:[]),
+    {v:slow,l:'slow, no errors',c:slow?'var(--blue)':'var(--text-3)'},
   ]);
 }
 
@@ -1811,9 +1809,7 @@ function attachCmpFilters(){
 
 function statusBadgeForTc(tc){
   if(!tc)return`<span class="badge b-absent">absent</span>`;
-  if(tc.isSlow)return`<span class="badge b-slow">slow</span>`;
-  if(tc.hasError)return`<span class="badge b-err">${tc.errType||'err'}</span>`;
-  return`<span class="badge b-ok">pass</span>`;
+  return tcBadge(tc);
 }
 
 function fmtDelta(d){
@@ -1988,8 +1984,39 @@ function parse(txt,fname){
   loadResults(res,fname,mm?`model: ${mm[1]}`:'');
 }
 
+// Which pipeline stage and segment an error belongs to, read from the request URL in
+// its message. The runner logs every error on the final 'request' record, so the
+// operator says nothing about the stage; it is only a fallback for messages without a URL.
+//   /content/…                                     → content
+//   /content/<id>/segments/N/audio                 → audio,   segment N
+//   /content/<id>/segments/N… and /segments/?segs=N → segment (creation), segment N
+// seg stays null (shown as "Unknown") when the URL carries no segment number.
+const OP_STAGE={'request content':'content','get content':'content','request segment':'segment','get segment':'segment','get segment speech':'segment','get segment audio':'audio'};
+function parseErrorOrigin(op,msg){
+  const m=String(msg),q=m.match(/\b(?:GET|POST|PUT|PATCH|DELETE) '([^']*)'/)||m.match(/https?:\/\/[^\s'"\/]+([^\s'"]*)/);
+  const url=q?q[1]:'';
+  const n=url.match(/\/segments\/(\d+)(?![^\/?])/)||url.match(/\/segments\/?\?(?:[^#]*&)?segs=(\d+)(?!\d)/);
+  const stage=/\/segments\/[^\/?]+\/audio\b/.test(url)?'audio':/\/segments\b/.test(url)?'segment':/\/content\b/.test(url)?'content':OP_STAGE[op]||'unknown';
+  return{stage,seg:n?+n[1]:null};
+}
+// A testcase is counted once, at the earliest stage that failed.
+const STAGE_ORDER=['content','segment','audio','unknown'];
+const segName=n=>n==null?'Seg unknown':`Seg ${n}`;
+function failLabel(tc){
+  if(tc.failStage==='content')return'content err';
+  if(tc.failStage==='unknown')return'unknown stage';
+  return`${segName(tc.failSeg)} · ${tc.failStage==='audio'?'audio':'creation'}`;
+}
+function tcBadge(tc,style){
+  const st=style?` style="${style}"`:'';
+  if(tc.hasError)return`<span class="badge ${tc.failStage==='content'?'b-cont':tc.failStage==='audio'?'b-504':'b-err'}"${st} data-tip="Error type: ${tc.errType||'unknown'}">${failLabel(tc)}</span>`;
+  if(tc.isSlow)return`<span class="badge b-slow"${st}>slow</span>`;
+  return`<span class="badge b-ok"${st}>pass</span>`;
+}
+
 function extractErrType(msgs){
-  const text=msgs.map(m=>String(m)).join(' ');
+  // Drop everything up to the quoted path so digits in names/URLs can't pass for a status code.
+  const text=msgs.map(m=>String(m).replace(/^[\s\S]*?\b(?:GET|POST|PUT|PATCH|DELETE) '[^']*'/,'')).join(' ');
   const codeM=text.match(/\b([45]\d\d)\b/);
   if(codeM)return codeM[1];
   if(/timeout|timed.?out|ETIMEDOUT/i.test(text))return'timeout';
@@ -2000,9 +2027,7 @@ function extractErrType(msgs){
 }
 
 function markSlowProcessing(res){
-  // Idempotent: this mutates tc.hasError for slow TCs, so a second pass over the
-  // same array would shrink the baseline and cascade. The manifest flow parses
-  // once and can re-render the cached results many times.
+  // Slow is a label, not a failure: hasError is left alone. Runs once per result set.
   if(res.__slowMarked)return;
   Object.defineProperty(res,'__slowMarked',{value:true,enumerable:false});
   // Use only successful (non-errored) TCs as baseline — errored TCs often abort
@@ -2015,8 +2040,6 @@ function markSlowProcessing(res){
     if(!tc.hasError&&tc.totalTime!=null&&tc.totalTime>threshold){
       tc.isSlow=true;
       tc.status='slow';
-      tc.hasError=true;   // slow is treated as an error
-      tc.errType='slow';  // error type label
     }
   }
 }
@@ -2066,22 +2089,30 @@ function buildR(tc){
   const sn=tc.testcase.source_name||'(unnamed)',sc=tc.testcase.source_config||'',tC=tc.testcase.target_config||'',st=(tc.testcase.source_text||[]).join('\n'),h=tc.history||[];
   const cq=CONTENT_LABELS[sn];
   const si=sourceInfo(tc.testcase.content_type);
-  let tot=null,cont=null,segs=[],aErr=[],cErr=[],asErr=[];
+  let tot=null,cont=null,segs=[],segNums=[],audioSegs=[],aErr=[];
   for(const op of h){
     const errs=op.report_list||[],rt=(op.operator_time?.run_time!=null)?+op.operator_time.run_time:null;
-    if(op.operator==='request'){if(rt!=null&&!isNaN(rt))tot=rt;if(errs.length){asErr.push(...errs);aErr.push(...errs.map(m=>({op:op.operator,msg:m})))}}
-    else if(op.operator==='request content'){if(rt!=null&&!isNaN(rt))cont=rt;if(errs.length){cErr.push(...errs);aErr.push(...errs.map(m=>({op:op.operator,msg:m})))}}
-    else if(op.operator==='request segment'){if(rt!=null&&!isNaN(rt))segs.push(rt);if(errs.length)aErr.push(...errs.map(m=>({op:op.operator,msg:m})))}
+    const ok=rt!=null&&!isNaN(rt);
+    if(op.operator==='request'){if(ok)tot=rt;}
+    else if(op.operator==='request content'){if(ok)cont=rt;}
+    // segment_num, not position: a failed segment leaves a gap, so later ones would shift down.
+    else if(op.operator==='request segment'){if(ok){segNums.push(op.segment_num??segs.length);segs.push(rt);}}
+    else if(op.operator==='get segment audio'){if(!errs.length&&op.segment_num!=null)audioSegs.push(op.segment_num);}
+    aErr.push(...errs.map(m=>({op:op.operator,msg:m,...parseErrorOrigin(op.operator,m)})));
   }
-  const hasErr=aErr.length>0,hasCErr=cErr.length>0,hasAsErr=asErr.length>0;
-  const msgs=aErr.map(e=>e.msg);
-  let eType=null;if(hasErr)eType=extractErrType(msgs);
+  const hasErr=aErr.length>0;
+  const failStage=STAGE_ORDER.find(k=>aErr.some(e=>e.stage===k))||null;
+  const stageErrs=aErr.filter(e=>e.stage===failStage);
+  const failSegs=[...new Set(stageErrs.map(e=>e.seg).filter(v=>v!=null))].sort((a,b)=>a-b);
+  const failSeg=failSegs[0]??null;
+  // First error of the failing stage: later ones are often knock-ons (e.g. GET 404 after a failed POST /content/).
+  const eType=hasErr?extractErrType([stageErrs[0].msg]):null;
   const sp=sc.split(','),tp=tC.split(',');
-  const s0=segs[0]??null,s1p=segs.slice(1),s1pA=s1p.length?s1p.reduce((a,b)=>a+b,0)/s1p.length:null;
+  const s0=segs[segNums.indexOf(0)]??null,s1p=segs.filter((_,i)=>segNums[i]!==0),s1pA=s1p.length?s1p.reduce((a,b)=>a+b,0)/s1p.length:null;
   const segTot=segs.reduce((a,b)=>a+b,0),segSh=(segTot>0&&tot)?segTot/tot:null;
-  const crT=(cont!=null&&s0!=null)?cont+s0:null,crErr=hasCErr||(segs.length===0&&hasErr);
-  let status='pass';if(hasCErr)status='content-err';else if(hasAsErr)status='assembly-err';else if(hasErr)status='error';
-  return{name:sn,srcCfg:sc,tgtCfg:tC,srcText:st,srcLang:sp[0]||'',tgtLang:tp[0]||'',cefr:sp[1]||'',pair:`${sp[0]||'?'}→${tp[0]||'?'}`,numSegs:segs.length,totalTime:tot,contentTime:cont,segTimes:segs,seg0Time:s0,seg1pTimes:s1p,seg1pAvg:s1pA,segTotalTime:segTot,segTimeShare:segSh,contentReadyTime:crT,contentReadyError:crErr,allErrors:aErr,contentErrors:cErr,assemblyErrors:asErr,hasError:hasErr,hasContentStepError:hasCErr,hasAssemblyError:hasAsErr,isZeroSeg:segs.length===0,errType:eType,isSlow:false,status,contentLabel:cq?cq.l:'Unlabeled',contentLabelDesc:cq?cq.d:'',contentCategory:categoryFor(cq?cq.l:'Unlabeled'),srcType:si.type,srcUrl:si.url,srcRef:si.ref};
+  const crT=(cont!=null&&s0!=null)?cont+s0:null;
+  const status=!hasErr?'pass':failStage==='unknown'?'error':failStage+'-err';
+  return{name:sn,srcCfg:sc,tgtCfg:tC,srcText:st,srcLang:sp[0]||'',tgtLang:tp[0]||'',cefr:sp[1]||'',pair:`${sp[0]||'?'}→${tp[0]||'?'}`,numSegs:segs.length,totalTime:tot,contentTime:cont,segTimes:segs,segNums,audioSegs,seg0Time:s0,seg1pTimes:s1p,seg1pAvg:s1pA,segTotalTime:segTot,segTimeShare:segSh,contentReadyTime:crT,allErrors:aErr,hasError:hasErr,failStage,failSeg,failSegs,isZeroSeg:segs.length===0,errType:eType,isSlow:false,status,contentLabel:cq?cq.l:'Unlabeled',contentLabelDesc:cq?cq.d:'',contentCategory:categoryFor(cq?cq.l:'Unlabeled'),srcType:si.type,srcUrl:si.url,srcRef:si.ref};
 }
 
 // ══ math ══
@@ -2212,7 +2243,7 @@ function applyDetailedScope(){
 }
 function buildSegRows(list){
   const gm=avg(list.flatMap(x=>x.segTimes)),out=[];
-  for(const tc of list)tc.segTimes.forEach((t,idx)=>out.push({tcName:tc.name,pair:tc.pair,cefr:tc.cefr,idx,time:t,tcTotal:tc.totalTime,deviation:gm?(t-gm)/gm:null,segShare:tc.totalTime?t/tc.totalTime:null,tcHasError:tc.hasError,tcIsSlow:tc.isSlow,tcErrType:tc.errType,tcStatus:tc.isSlow?'slow':tc.hasError?'error':'pass',tcContentCategory:tc.contentCategory,tcSrcType:tc.srcType}));
+  for(const tc of list)tc.segTimes.forEach((t,i)=>out.push({tcName:tc.name,pair:tc.pair,cefr:tc.cefr,idx:tc.segNums[i],time:t,tcTotal:tc.totalTime,deviation:gm?(t-gm)/gm:null,segShare:tc.totalTime?t/tc.totalTime:null,tcHasError:tc.hasError,tcIsSlow:tc.isSlow,tcErrType:tc.errType,tcStatus:tc.hasError?'error':tc.isSlow?'slow':'pass',tcContentCategory:tc.contentCategory,tcSrcType:tc.srcType}));
   return out;
 }
 // render() resets §2/§3 phase groups to collapsed — re-open the ones that were open before.
@@ -2277,19 +2308,20 @@ function render(r){
 function renderHero(r){
   const n=r.length, fail=r.filter(x=>x.hasError).length, pass=n-fail;
   const cSlow=r.filter(x=>x.isSlow).length;
-  const cErr=fail-cSlow; // hard errors (non-slow)
   const errR=n?fail/n:0;
   const crTimes=r.map(x=>x.contentReadyTime).filter(v=>v!=null);
   const s0Times=r.filter(x=>x.seg0Time!=null).map(x=>x.seg0Time);
   const s1pTimes=r.flatMap(x=>x.seg1pTimes);
   const totTimes=r.map(x=>x.totalTime).filter(v=>v!=null);
 
-  const failSub=cSlow&&cErr?`${cErr} errors · ${cSlow} slow`:cSlow?`${cSlow} slow (≥2.5× median)`:cErr?`${cErr} errors`:'none';
+  const byStage=k=>r.filter(x=>x.failStage===k).length;
+  const failSub=[['content','content'],['segment','segment'],['audio','audio'],['unknown','unknown stage']].map(([k,l])=>[byStage(k),l]).filter(([c])=>c).map(([c,l])=>`${c} ${l}`).join(' · ')||'none';
   document.getElementById('hero-row').innerHTML=`
     <div class="hero-card c-neutral"><div class="hc-label">Total tests</div><div class="hc-val">${n}</div><div class="hc-sub">in this run</div></div>
-    <div class="hero-card c-green"><div class="hc-label">Passed</div><div class="hc-val v-green">${pass}</div><div class="hc-sub">${fp(n?pass/n:0)} pass rate · clean only</div></div>
+    <div class="hero-card c-green"><div class="hc-label">Passed</div><div class="hc-val v-green">${pass}</div><div class="hc-sub">${fp(n?pass/n:0)} pass rate · no errors</div></div>
     <div class="hero-card ${errR>0.05?'c-red':'c-green'}"><div class="hc-label">Failed</div><div class="hc-val ${errR>0.05?'v-red':'v-green'}">${fail}</div><div class="hc-sub">${failSub}</div></div>
-    <div class="hero-card ${errR>0.15?'c-red':errR>0.05?'c-amber':'c-green'}"><div class="hc-label">Error rate</div><div class="hc-val ${errR>0.15?'v-red':errR>0.05?'v-amber':'v-green'}">${fp(errR)}</div><div class="hc-sub">errors + slow vs total · ${pass} clean</div></div>
+    <div class="hero-card c-blue"><div class="hc-label">Slow</div><div class="hc-val">${cSlow}</div><div class="hc-sub">no errors, ≥2.5× median · counted as passed</div></div>
+    <div class="hero-card ${errR>0.15?'c-red':errR>0.05?'c-amber':'c-green'}"><div class="hc-label">Error rate</div><div class="hc-val ${errR>0.15?'v-red':errR>0.05?'v-amber':'v-green'}">${fp(errR)}</div><div class="hc-sub">tests with an error vs total</div></div>
   `;
 
   function timingCard(label, times, tip){
@@ -2328,7 +2360,7 @@ function gridBlock(cols,rows,labelW='175px'){
 }
 
 // ══ §2 STABILITY ══
-const stabState={'content-ready':false,'segs1plus':false};
+const stabState={'content-ready':false,'segs1plus':false,'audio':false};
 function stabToggle(group){
   stabState[group]=!stabState[group];
   const open=stabState[group];
@@ -2361,20 +2393,23 @@ function stabErrToggle(rowEl){
 }
 
 function renderStability(r){
-  stabState['content-ready']=false;stabState['segs1plus']=false;
+  stabState['content-ready']=false;stabState['segs1plus']=false;stabState['audio']=false;
   const n=r.length;
   const fail=r.filter(x=>x.hasError).length,pass=n-fail;
-  const cFail=r.filter(x=>x.hasContentStepError).length,cPass=n-cFail;
-  const seg0N=n-cFail;
-  const seg0Fail=r.filter(x=>x.hasError&&!x.isSlow&&x.seg0Time==null&&!x.hasContentStepError).length;
-  const seg0Pass=seg0N-seg0Fail;
-  const crPass=r.filter(x=>x.contentReadyTime!=null).length;
-  const crFail=n-crPass;
-  // s1pFail = TCs with a hard error that reached seg 0 (slow excluded — they completed)
-  const s1pFail=r.filter(x=>x.hasError&&!x.isSlow&&x.seg0Time!=null).length;
-  // s1pPassed = pool - hard failures (includes both clean passes and slow TCs)
-  const s1pPassed=crPass-s1pFail;
-  const maxSegIdx=r.reduce((a,x)=>Math.max(a,x.segTimes.length),0);
+  // Each failed testcase is counted once, at the earliest stage that failed, so the
+  // stages form a waterfall: content → segment creation (seg 0, then 1+) → audio.
+  const at=k=>r.filter(x=>x.failStage===k);
+  const cErrT=at('content'),cFail=cErrT.length,cPass=n-cFail;
+  const segErrT=at('segment'),seg0T=segErrT.filter(x=>x.failSeg===0),s1pT=segErrT.filter(x=>x.failSeg!==0);
+  const seg0N=n-cFail,seg0Fail=seg0T.length,seg0Pass=seg0N-seg0Fail;
+  const crFail=cFail+seg0Fail,crPass=n-crFail;
+  const s1pFail=s1pT.length,s1pPassed=crPass-s1pFail;
+  const audT=at('audio'),audFail=audT.length,audPass=s1pPassed-audFail;
+  const unkFail=at('unknown').length;
+  const segPool=r.filter(x=>x.failStage!=='content'&&!(x.failStage==='segment'&&x.failSeg===0));
+  const audPool=segPool.filter(x=>x.failStage!=='segment');
+  const hasAudio=audFail>0||r.some(x=>x.audioSegs.length);
+  const maxSegIdx=r.reduce((a,x)=>Math.max(a,...x.segNums,...x.failSegs),0);
 
   function errBreakdown(tcs){
     const m={};
@@ -2382,9 +2417,9 @@ function renderStability(r){
     return m;
   }
   const allErrBreakdown=errBreakdown(r.filter(x=>x.hasError));
-  const cStepBreakdown=errBreakdown(r.filter(x=>x.hasContentStepError));
-  const seg0Breakdown=errBreakdown(r.filter(x=>x.hasError&&!x.isSlow&&x.seg0Time==null&&!x.hasContentStepError));
-  const s1pBreakdown=errBreakdown(r.filter(x=>x.hasError&&!x.isSlow&&x.seg0Time!=null));
+  const cStepBreakdown=errBreakdown(cErrT);
+  const seg0Breakdown=errBreakdown(seg0T);
+  const audBreakdown=errBreakdown(audT);
 
   function rateClass(rate){
     if(rate<=0)return'sr-0';if(rate<=0.05)return'sr-lo';if(rate<=0.15)return'sr-md';return'sr-hi';
@@ -2400,30 +2435,35 @@ function renderStability(r){
   function errAttr(breakdown){return ` data-errs='${JSON.stringify(breakdown).replace(/'/g,"\'")}'`;}
   function clickableRow(cls,hasF,breakdown){return hasF?` class="${cls} stab-err-clickable" onclick="stabErrToggle(this)"${errAttr(breakdown)}`:` class="${cls}"`;}
 
-  const segRowData=[];
-  for(let N=1;N<=maxSegIdx;N++){
-    const p=r.filter(x=>x.segTimes.length>N).length;
-    // exclude slow TCs — they completed all segments and are not phase failures
-    const f=r.filter(x=>x.hasError&&!x.isSlow&&x.segTimes.length===N&&!x.hasContentStepError).length;
-    const t=p+f;if(t===0)continue;
-    const bd=errBreakdown(r.filter(x=>x.hasError&&!x.isSlow&&x.segTimes.length===N&&!x.hasContentStepError));
-    segRowData.push({N,p,f,t,bd});
-  }
-  let segRowsHtml='';
-  for(const s of segRowData){
-    const rate=s.t?s.f/s.t:0;
-    const hasF=s.f>0;
-    const clickAttr=hasF?` onclick="stabErrToggle(this)"${errAttr(s.bd)}`:'';
-    segRowsHtml+=`<tr class="phase-row stab-seg-child stab-segs1plus-child${hasF?' stab-err-clickable':''}"${clickAttr}>
+  // One row per segment number. A testcase that failed on several segments shows in each of their rows.
+  function segRows(group,pool,stage,okNums,from){
+    let html='';
+    const row=(name,p,ft)=>{
+      const f=ft.length,t=p==null?null:p+f,hasF=f>0;
+      const click=hasF?` onclick="stabErrToggle(this)"${errAttr(errBreakdown(ft))}`:'';
+      return`<tr class="phase-row stab-seg-child stab-${group}-child${hasF?' stab-err-clickable':''}"${click} style="display:none">
       <td class="stab-row-label"><div class="stab-row-inner"><div>
-        <div class="stab-row-name">Seg ${s.N}</div>
-        <div class="stab-row-sub" style="color:#3a5070">testcases with ${s.N+1}+ segs${hasF?' · click for error breakdown':''}</div>
+        <div class="stab-row-name">${name}</div>
+        <div class="stab-row-sub" style="color:#3a5070">${p==null?'no segment number in the error URL':stage==='audio'?'audio request':'segment creation'}${hasF?' · click for error breakdown':''}</div>
       </div></div></td>
-      ${numCell(s.t,'testcases','sc-white',true)}${numCell(s.p,fp(s.t?s.p/s.t:0)+' continued','sc-green',true)}${numCell(s.f,s.f?fp(s.f/s.t)+' of pool':'—',s.f?'sc-red':'sc-muted',true)}${numCell(fp(rate),'error rate',rateClass(rate),true)}
+      ${numCell(t??'—','testcases','sc-white',true)}${numCell(p??'—',p==null?'—':fp(p/t)+' passed','sc-green',true)}${numCell(f,hasF?(t?fp(f/t)+' of pool':'testcases'):'—',hasF?'sc-red':'sc-muted',true)}${numCell(t?fp(f/t):'—','error rate',rateClass(t?f/t:1),true)}
     </tr>`;
+    };
+    const failed=pool.filter(x=>x.failStage===stage);
+    for(let N=from;N<=maxSegIdx;N++){
+      const ft=failed.filter(x=>x.failSegs.includes(N));
+      const p=pool.filter(x=>x[okNums].includes(N)&&!ft.includes(x)).length;
+      if(p+ft.length)html+=row(`Seg ${N}`,p,ft);
+    }
+    const unk=failed.filter(x=>x.failSeg==null);
+    if(unk.length)html+=row('Unknown',null,unk);
+    return html;
   }
+  const segRowsHtml=segRows('segs1plus',segPool,'segment','segNums',1);
+  const audRowsHtml=hasAudio?segRows('audio',audPool,'audio','audioSegs',0):'';
 
-  const noteText=`Slow TCs counted as failures (overall) but pass Content Ready (they completed). Segs 1+ pool (${crPass}): ${s1pPassed} completed incl. slow · ${s1pFail} hard errors &nbsp;·&nbsp; Click any row with failures to see error type breakdown`;
+  const slowN=r.filter(x=>x.isSlow).length;
+  const noteText=`Each failed testcase counts once, at the earliest stage that failed; stage and segment number come from the URL in the error message. A testcase that failed on several segments appears in each of those segment rows. ${slowN} slow testcase${slowN!==1?'s':''} without errors count${slowN===1?'s':''} as passed.${unkFail?` ${unkFail} failure${unkFail!==1?'s':''} could not be matched to a stage.`:''} &nbsp;·&nbsp; Click any row with failures to see error types`;
   const chevSvg=`<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
   document.getElementById('stability-gt').innerHTML=`
@@ -2462,7 +2502,7 @@ function renderStability(r){
         <tr${clickableRow('phase-row stab-child-l1 stab-content-ready-child',cFail>0,cStepBreakdown)} style="display:none">
           <td class="stab-row-label"><div class="stab-row-inner"><div>
             <div class="stab-row-name">Content Step${cFail?' <span style="font-size:10px;font-weight:400;color:var(--text-3);">· click for error types</span>':''}</div>
-            <div class="stab-row-sub">request content op</div>
+            <div class="stab-row-sub">creating the content</div>
           </div></div></td>
           ${statsRow(n,cPass,cFail)}
         </tr>
@@ -2470,10 +2510,10 @@ function renderStability(r){
         <tr${clickableRow('phase-row stab-child-l1 stab-content-ready-child',seg0Fail>0,seg0Breakdown)} style="display:none">
           <td class="stab-row-label"><div class="stab-row-inner"><div>
             <div class="stab-row-name">Seg 0${seg0Fail?' <span style="font-size:10px;font-weight:400;color:var(--text-3);">· click for error types</span>':''}</div>
-            <div class="stab-row-sub">first segment call (per testcase)</div>
+            <div class="stab-row-sub">creating the first segment</div>
           </div></div></td>
           <td><span class="stab-num sc-white">${seg0N}</span><div class="stab-sub">↳ from content step</div></td>
-          ${numCell(seg0Pass,fp(seg0N?seg0Pass/seg0N:0)+' pass rate','sc-green')}${numCell(seg0Fail,seg0Fail?fp(seg0Fail/seg0N)+' of total':'—',seg0Fail?'sc-red':'sc-muted')}${numCell(fp(seg0N?seg0Fail/seg0N:0),'error rate',rateClass(seg0N?seg0Fail/seg0N:0))}
+          ${numCell(seg0Pass,fp(seg0N?seg0Pass/seg0N:0)+' pass rate','sc-green')}${numCell(seg0Fail,seg0Fail?fp(seg0Fail/seg0N)+' of pool':'—',seg0Fail?'sc-red':'sc-muted')}${numCell(fp(seg0N?seg0Fail/seg0N:0),'error rate',rateClass(seg0N?seg0Fail/seg0N:0))}
         </tr>
 
         <tr class="phase-row stab-phase-sep"><td colspan="5"></td></tr>
@@ -2482,13 +2522,27 @@ function renderStability(r){
           <td class="stab-row-label"><div class="stab-row-inner">
             <div class="stab-chevron" id="stab-chev-segs1plus">${chevSvg}</div>
             <div><div class="stab-row-name">Segs 1+ <span class="stab-chip stab-chip-blue">expandable</span></div>
-            <div class="stab-row-sub">testcases that reached segment 1+</div></div>
+            <div class="stab-row-sub">creating the later segments</div></div>
           </div></td>
           <td><span class="stab-num sc-white">${crPass}</span><div class="stab-sub">reached content ready</div></td>
-          ${numCell(s1pPassed,fp(crPass?s1pPassed/crPass:0)+' completed','sc-green')}${numCell(s1pFail,s1pFail?fp(s1pFail/crPass)+' hard errors':'—',s1pFail?'sc-red':'sc-muted')}${numCell(fp(crPass?s1pFail/crPass:0),'hard error rate',rateClass(crPass?s1pFail/crPass:0))}
+          ${numCell(s1pPassed,fp(crPass?s1pPassed/crPass:0)+' completed','sc-green')}${numCell(s1pFail,s1pFail?fp(s1pFail/crPass)+' of pool':'—',s1pFail?'sc-red':'sc-muted')}${numCell(fp(crPass?s1pFail/crPass:0),'error rate',rateClass(crPass?s1pFail/crPass:0))}
         </tr>
 
         ${segRowsHtml}
+
+        <tr class="phase-row stab-phase-sep"><td colspan="5"></td></tr>
+
+        <tr class="phase-row stab-segs-parent" onclick="stabToggle('audio')">
+          <td class="stab-row-label"><div class="stab-row-inner">
+            <div class="stab-chevron" id="stab-chev-audio">${chevSvg}</div>
+            <div><div class="stab-row-name">Audio <span class="stab-chip stab-chip-blue">expandable</span></div>
+            <div class="stab-row-sub">fetching audio for created segments</div></div>
+          </div></td>
+          ${hasAudio?`<td><span class="stab-num sc-white">${s1pPassed}</span><div class="stab-sub">all segments created</div></td>
+          ${numCell(audPass,fp(s1pPassed?audPass/s1pPassed:0)+' passed','sc-green')}${numCell(audFail,audFail?fp(audFail/s1pPassed)+' of pool':'—',audFail?'sc-red':'sc-muted')}${numCell(fp(s1pPassed?audFail/s1pPassed:0),'error rate',rateClass(s1pPassed?audFail/s1pPassed:0))}`:`<td colspan="4"><div class="stab-sub">Audio requests were not recorded in this run</div></td>`}
+        </tr>
+
+        ${audRowsHtml}
       </tbody>
     </table>
     <div class="stab-note">${noteText}</div>
@@ -2515,7 +2569,7 @@ function renderLatency(r){
   const s0T=r.filter(x=>x.seg0Time!=null).map(x=>x.seg0Time);
   const s1pT=r.flatMap(x=>x.seg1pTimes);
   const ohT=r.filter(x=>x.totalTime!=null&&x.contentTime!=null&&x.segTimes.length>0).map(x=>x.totalTime-x.contentTime-(x.segTotalTime||0)).filter(v=>v>0);
-  const maxSegIdx=r.reduce((a,x)=>Math.max(a,x.segTimes.length),0);
+  const maxSegIdx=r.reduce((a,x)=>Math.max(a,...x.segNums),0);
 
   function latNumCell(val,sub,colorCls,small){
     const sz=small?` style="font-size:16px"`:'';
@@ -2544,8 +2598,8 @@ function renderLatency(r){
 
   const chevSvg=`<svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6 4l4 4-4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
   let seg1pRowsHtml='';
-  for(let N=1;N<maxSegIdx;N++){
-    const segNTimes=r.map(x=>x.segTimes[N]).filter(v=>v!=null);
+  for(let N=1;N<=maxSegIdx;N++){
+    const segNTimes=r.map(x=>x.segTimes[x.segNums.indexOf(N)]).filter(v=>v!=null);
     if(!segNTimes.length)continue;
     seg1pRowsHtml+=`<tr class="phase-row stab-seg-child lat-segs1plus-child">
       <td class="stab-row-label"><div class="stab-row-inner"><div>
@@ -2649,7 +2703,7 @@ function showChartDetail(title, tcs, r){
     <td class="mono" style="font-size:10px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${tc.name}">${tc.name}</td>
     <td style="font-size:11px;">${tc.pair}</td>
     <td style="font-size:11px;">${tc.cefr||'—'}</td>
-    <td>${tc.hasError?`<span class="badge b-err" style="font-size:9px;">${tc.errType||'ERR'}</span>`:tc.isSlow?`<span class="badge b-slow" style="font-size:9px;">slow</span>`:`<span class="badge b-ok" style="font-size:9px;">ok</span>`}</td>
+    <td>${tcBadge(tc,'font-size:9px;')}</td>
     <td style="font-size:11px;font-family:var(--mono);">${fmt(tc.contentReadyTime)}</td>
     <td style="font-size:11px;font-family:var(--mono);">${fmt(tc.totalTime)}</td>
     <td style="font-size:11px;">${tc.numSegs}</td>
@@ -2690,7 +2744,7 @@ function renderFailures(r){
   const ffCountEl=document.getElementById('ff-count');
   if(ffCountEl)ffCountEl.textContent=ffActive?`${r.length} testcases`:'';
 
-  // donut — dynamic error types (slow now treated as error type)
+  // donut — dynamic error types
   destroyC('donut');
   const errTcs=r.filter(x=>x.hasError);
   const typeMap={};
@@ -2698,7 +2752,7 @@ function renderFailures(r){
     const t=tc.errType||'unknown';
     typeMap[t]=(typeMap[t]||0)+1;
   }
-  const knownColors={'504':'#EF9F27','500':'#E24B4A','timeout':'#EF9F27','slow':'#185FA5','connection refused':'#E24B4A','rate limit':'#8B5CF6','unknown':'#888'};
+  const knownColors={'504':'#EF9F27','500':'#E24B4A','timeout':'#EF9F27','connection refused':'#E24B4A','rate limit':'#8B5CF6','unknown':'#888'};
   const autoPalette=['#8B5CF6','#10B981','#6366F1','#EC4899','#F59E0B','#6B7280'];let aPalIdx=0;
   const rawL=Object.keys(typeMap),rawC=rawL.map(l=>typeMap[l]),rawCl=rawL.map(l=>knownColors[l]||(autoPalette[aPalIdx++%autoPalette.length]));
   const dD=rawC.filter(v=>v>0),dL=rawL.filter((_,i)=>rawC[i]>0),dCl=rawCl.filter((_,i)=>rawC[i]>0);
@@ -2706,47 +2760,30 @@ function renderFailures(r){
     if(!els.length)return;
     const lbl=dL[els[0].index];
     const tcs=r.filter(x=>x.errType===lbl&&x.hasError);
-    showChartDetail(`Error type: ${lbl==='slow'?'Slow processing':lbl}`,tcs,r);
+    showChartDetail(`Error type: ${lbl}`,tcs,r);
   }}});
-  document.getElementById('donut-legend').innerHTML=dD.length?dL.map((l,i)=>`<div style="display:flex;align-items:center;gap:5px;cursor:pointer;" onclick="showChartDetail('Error type: ${l==='slow'?'Slow processing':l}',allR.filter(x=>x.errType==='${l}'&&x.hasError),allR)"><span style="width:8px;height:8px;border-radius:2px;background:${dCl[i]};flex-shrink:0;display:inline-block;"></span><span style="font-size:12px;">${l==='slow'?'Slow processing':l} — <strong>${dD[i]}</strong></span></div>`).join(''):'<div style="color:var(--green);font-size:12px;">✓ No errors</div>';
-
-  // CEFR stacked
-  destroyC('cefr');
-  const cL=['A1','A2','B1','B2','C1','C2'].filter(l=>r.some(x=>x.cefr===l));
-  charts['cefr']=new Chart(document.getElementById('cefrChart'),{type:'bar',data:{labels:cL,datasets:[
-    {label:'Pass',data:cL.map(l=>r.filter(x=>x.cefr===l&&!x.hasError).length),backgroundColor:'#639922',borderRadius:3,stack:'s'},
-    {label:'Error',data:cL.map(l=>r.filter(x=>x.cefr===l&&x.hasError&&!x.isSlow).length),backgroundColor:'#E24B4A',borderRadius:3,stack:'s'},
-    {label:'Slow',data:cL.map(l=>r.filter(x=>x.cefr===l&&x.isSlow).length),backgroundColor:'#EF9F27',borderRadius:3,stack:'s'}
-  ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:true,position:'bottom',labels:{font:{size:10},boxWidth:10,padding:8}},tooltip:{callbacks:{label:ctx=>{const l=cL[ctx.dataIndex],tot=r.filter(x=>x.cefr===l).length,fail=r.filter(x=>x.cefr===l&&x.hasError).length;return`${ctx.dataset.label}: ${ctx.raw} (${tot?fp(fail/tot):'-'} total fail rate)`;  }}}},scales:{x:{stacked:true,ticks:{font:{size:10}}},y:{stacked:true,beginAtZero:true,ticks:{font:{size:10}},grid:{color:'rgba(128,128,128,0.07)'}}},onClick:(evt,els)=>{
-    if(!els.length)return;
-    const cefrL=cL[els[0].index],dsLabel=charts['cefr'].data.datasets[els[0].datasetIndex].label;
-    const tcs=dsLabel==='Error'?r.filter(x=>x.cefr===cefrL&&x.hasError&&!x.isSlow):dsLabel==='Slow'?r.filter(x=>x.cefr===cefrL&&x.isSlow):r.filter(x=>x.cefr===cefrL&&!x.hasError);
-    showChartDetail(`CEFR ${cefrL} — ${dsLabel}`,tcs,r);
-  }}});
+  document.getElementById('donut-legend').innerHTML=dD.length?dL.map((l,i)=>`<div style="display:flex;align-items:center;gap:5px;cursor:pointer;" onclick="showChartDetail('Error type: ${l}',allR.filter(x=>x.errType==='${l}'&&x.hasError),allR)"><span style="width:8px;height:8px;border-radius:2px;background:${dCl[i]};flex-shrink:0;display:inline-block;"></span><span style="font-size:12px;">${l} — <strong>${dD[i]}</strong></span></div>`).join(''):'<div style="color:var(--green);font-size:12px;">✓ No errors</div>';
 
   // failure patterns
   const total=r.length;
-  const zeroSeg=r.filter(x=>x.isZeroSeg).length;
-  const silent=r.filter(x=>x.isZeroSeg&&!x.hasContentStepError).length;
-  const cascade=r.filter(x=>x.hasContentStepError&&x.hasAssemblyError).length;
-  const cErrN=r.filter(x=>x.hasContentStepError).length;
-  const aErrN=r.filter(x=>x.hasAssemblyError).length;
-  const slowN=r.filter(x=>x.isSlow).length;
   const patterns=[
-    {label:'Content step errors',val:cErrN,pct:total?cErrN/total:0,color:'var(--blue)',tip:'Errors on request content — blocks all segment generation.',key:'content'},
-    {label:'Assembly errors',val:aErrN,pct:total?aErrN/total:0,color:'var(--red)',tip:'Errors on the final assembly (request) operator.',key:'assembly'},
-    {label:'Zero-segment tests',val:zeroSeg,pct:total?zeroSeg/total:0,color:'var(--amber)',tip:'Testcases that produced zero segment calls (includes content errors + silent failures).',key:'zero'},
-    {label:'Silent zero-seg',val:silent,pct:total?silent/total:0,color:'var(--amber)',tip:'Zero segments BUT content step reported no error — silent failure, harder to detect.',key:'silent'},
-    {label:'Cascade failures',val:cascade,pct:total?cascade/total:0,color:'var(--purple)',tip:'Testcases with BOTH content and assembly errors. % is of total run.',key:'cascade'},
-    {label:'Slow processing',val:slowN,pct:total?slowN/total:0,color:'var(--blue)',tip:'Total E2E exceeded 2.5× the run median (baseline: successful TCs only). Counted as a failure.',key:'slow'},
-  ];
+    {label:'Content step errors',color:'var(--blue)',tip:'Creating the content failed, so no segments were requested.',test:x=>x.failStage==='content'},
+    {label:'Segment creation errors',color:'var(--red)',tip:'Content was created, but creating at least one segment failed.',test:x=>x.failStage==='segment'},
+    {label:'Audio errors',color:'var(--red)',tip:'All segments were created, but fetching audio failed for at least one.',test:x=>x.failStage==='audio'},
+    {label:'Unknown stage errors',color:'var(--red)',tip:'The error message has no URL that identifies the stage.',test:x=>x.failStage==='unknown',hideZero:true},
+    {label:'Zero-segment tests',color:'var(--amber)',tip:'Testcases that produced no segments, with or without an error.',test:x=>x.isZeroSeg},
+    {label:'Silent zero-seg',color:'var(--amber)',tip:'No segments and no error reported: a silent failure, harder to detect.',test:x=>x.isZeroSeg&&!x.hasError},
+    {label:'Slow, without errors',color:'var(--blue)',tip:'Total E2E exceeded 2.5× the run median (baseline: tests without errors). Not counted as a failure.',test:x=>x.isSlow},
+  ].map(p=>{const tcs=r.filter(p.test);return{...p,tcs,val:tcs.length,pct:total?tcs.length/total:0}}).filter(p=>p.val||!p.hideZero);
   const maxPct=Math.max(...patterns.map(p=>p.pct),0.01);
-  document.getElementById('failure-patterns').innerHTML=patterns.map(p=>`
-    <div class="bar-row" data-tip="${p.tip}" style="cursor:${p.val?'pointer':'default'}" onclick="${p.val?`(function(){const tcs={content:allR.filter(x=>x.hasContentStepError),assembly:allR.filter(x=>x.hasAssemblyError),zero:allR.filter(x=>x.isZeroSeg),silent:allR.filter(x=>x.isZeroSeg&&!x.hasContentStepError),cascade:allR.filter(x=>x.hasContentStepError&&x.hasAssemblyError),slow:allR.filter(x=>x.isSlow)};showChartDetail('${p.label}',tcs['${p.key}'],allR)})()`:''}" >
+  const fpEl=document.getElementById('failure-patterns');
+  fpEl.innerHTML=patterns.map(p=>`
+    <div class="bar-row" data-tip="${p.tip}" style="cursor:${p.val?'pointer':'default'}">
       <div class="bar-lbl">${p.label}</div>
       <div class="bar-bg"><div class="bar-fill" style="width:${Math.round(p.pct/maxPct*100)}%;background:${p.color};"></div></div>
       <div class="bar-val"><strong>${p.val}</strong> <span style="color:var(--text-3);font-size:10px;">${fp(p.pct)}</span></div>
     </div>`).join('');
+  [...fpEl.children].forEach((el,i)=>{if(patterns[i].val)el.onclick=()=>showChartDetail(patterns[i].label,patterns[i].tcs,r);});
 
   // lang pair — short labels (strip locale suffix). Shows ALL pairs (not just top N)
   // so "why isn't pair X showing" never comes up — the card scrolls instead of capping.
@@ -2771,8 +2808,8 @@ function destroyC(id){if(charts[id]){charts[id].destroy();delete charts[id]}}
 // Static option sets — fixed regardless of loaded data, initialized once per render().
 function populateStaticFilters(){
   mselRender('f-status',[
-    {value:'pass',label:'Pass'},{value:'slow',label:'Slow'},{value:'error',label:'Any error'},
-    {value:'content-err',label:'Content step error'},{value:'assembly-err',label:'Assembly step error'},
+    {value:'pass',label:'Pass (incl. slow)'},{value:'slow',label:'Slow'},{value:'error',label:'Any error'},
+    {value:'content-err',label:'Content step error'},{value:'segment-err',label:'Segment creation error'},{value:'audio-err',label:'Audio error'},
     {value:'zero-seg',label:'Zero segments'}
   ],'All states');
   mselRender('f-speed',[
@@ -2782,7 +2819,7 @@ function populateStaticFilters(){
     {value:'fast',label:'Faster than mean'},{value:'slow',label:'Slower than mean'},{value:'2x',label:'≥2× slower than mean'}
   ],'Any speed');
   mselRender('sf-tc-status',[
-    {value:'pass',label:'TC passed'},{value:'error',label:'TC errored'},{value:'slow',label:'TC slow'}
+    {value:'pass',label:'TC passed (incl. slow)'},{value:'error',label:'TC errored'},{value:'slow',label:'TC slow'}
   ],'All TC statuses');
 }
 function populateFilters(r){
@@ -2792,7 +2829,7 @@ function populateFilters(r){
   ['f-cefr','sf-cefr2','ff-cefr'].forEach(id=>mselRender(id,cefrs,'All CEFR'));
   // dynamic error type dropdowns
   const errTypes=[...new Set(r.map(x=>x.errType).filter(Boolean))].sort();
-  const errOpts=errTypes.map(t=>({value:t,label:t==='slow'?'Slow processing':t}));
+  const errOpts=errTypes.map(t=>({value:t,label:t}));
   mselRender('f-errtype',errOpts,'All error types');
   mselRender('ff-errtype',errOpts,'All issue types');
   mselRender('sf-tc-errtype',errOpts,'All TC error types');
@@ -2803,9 +2840,8 @@ function populateFilters(r){
   const qualities=[...new Set(r.map(x=>x.contentCategory))].filter(Boolean).sort((a,b)=>a==='Clean'?-1:b==='Clean'?1:a.localeCompare(b));
   ['f-quality','ff-quality','sf-quality'].forEach(id=>mselRender(id,qualities,'All content quality'));
   // dynamic seg index filter (sf-index)
-  const maxIdx=r.reduce((a,x)=>Math.max(a,x.segTimes.length),0);
   const idxOpts=[];
-  for(let i=0;i<maxIdx;i++)idxOpts.push({value:i,label:`Seg ${i}${i===0?' (first)':''}`});
+  for(const i of [...new Set(r.flatMap(x=>x.segNums))].sort((a,b)=>a-b))idxOpts.push({value:i,label:`Seg ${i}${i===0?' (first)':''}`});
   mselRender('sf-index',idxOpts,'All indices');
 }
 function attachFilters(){
@@ -2837,8 +2873,7 @@ function matchesStatus(x,s){
   if(s==='pass')return!x.hasError;
   if(s==='slow')return x.isSlow;
   if(s==='error')return x.hasError;
-  if(s==='content-err')return x.hasContentStepError;
-  if(s==='assembly-err')return x.hasAssemblyError;
+  if(s==='content-err'||s==='segment-err'||s==='audio-err')return x.status===s;
   if(s==='zero-seg')return x.isZeroSeg;
   return false;
 }
@@ -2869,9 +2904,9 @@ function getTcFiltered(){
 
 function renderTcTable(){
   const rows=getTcFiltered();
-  rows.sort((a,b)=>{if(scTc==='_sortKey'){const so={'content-err':0,'assembly-err':0,error:0,slow:1,pass:2};return((so[a.status]??2)-(so[b.status]??2))*sdTc;}let av=a[scTc],bv=b[scTc];if(av==null)av=sdTc===1?Infinity:-Infinity;if(bv==null)bv=sdTc===1?Infinity:-Infinity;if(typeof av==='string')return av.localeCompare(bv)*sdTc;return(av-bv)*sdTc});
+  rows.sort((a,b)=>{if(scTc==='_sortKey'){const so={'content-err':0,'segment-err':0,'audio-err':0,error:0,slow:1,pass:2};return((so[a.status]??2)-(so[b.status]??2))*sdTc;}let av=a[scTc],bv=b[scTc];if(av==null)av=sdTc===1?Infinity:-Infinity;if(bv==null)bv=sdTc===1?Infinity:-Infinity;if(typeof av==='string')return av.localeCompare(bv)*sdTc;return(av-bv)*sdTc});
   document.getElementById('tc-count').textContent=`${rows.length} / ${allR.length} testcases`;
-  const n=rows.length,fail=rows.filter(x=>x.hasError).length;
+  const n=rows.length,fail=rows.filter(x=>x.hasError).length,slowN=rows.filter(x=>x.isSlow).length;
   const crT=rows.map(x=>x.contentReadyTime).filter(v=>v!=null);
   const totT=rows.map(x=>x.totalTime).filter(v=>v!=null);
   const contT=rows.map(x=>x.contentTime).filter(v=>v!=null);
@@ -2879,7 +2914,7 @@ function renderTcTable(){
   const s1pAvgT=rows.filter(x=>x.seg1pAvg!=null).map(x=>x.seg1pAvg);
   const segShareT=rows.filter(x=>x.segTimeShare!=null).map(x=>x.segTimeShare);
   document.getElementById('tc-istrip').outerHTML=istrip([
-    {v:n,l:'testcases'},{v:n-fail,l:'passed',c:'var(--green)'},{v:fail,l:'failed',c:fail?'var(--red)':'var(--text-3)'},
+    {v:n,l:'testcases'},{v:n-fail,l:'passed',c:'var(--green)'},{v:fail,l:'failed',c:fail?'var(--red)':'var(--text-3)'},{v:slowN,l:'slow, no errors',c:slowN?'var(--blue)':'var(--text-3)'},
     {v:n?fp(fail/n):'—',l:'error rate',c:n&&fail/n>0.15?'var(--red)':n&&fail/n>0.05?'var(--amber)':'var(--green)'},
     {v:fmt(med(crT)),l:'med content ready'},{v:fmt(avg(crT)),l:'avg content ready'},
     {v:fmt(med(totT)),l:'med total E2E'},{v:fmt(avg(totT)),l:'avg total E2E'},
@@ -2900,13 +2935,8 @@ function renderTcTable(){
   rows.forEach(x=>{
     const tr=document.createElement('tr');
     const bw=x.totalTime!=null?Math.max(2,Math.round(x.totalTime/mxT*55)):0;
-    const bc=x.hasError?'#E24B4A':'#639922';
-    let sb;
-    if(x.isSlow)sb=`<span class="badge b-slow">slow</span>`;
-    else if(x.hasContentStepError)sb=`<span class="badge b-cont">content err</span>`;
-    else if(x.hasAssemblyError){const et=x.errType||'ERR';sb=`<span class="badge ${et==='504'?'b-504':et==='500'?'b-500':'b-err'}">${et}</span>`;}
-    else if(x.hasError)sb=`<span class="badge b-err">${x.errType||'ERR'}</span>`;
-    else sb=`<span class="badge b-ok">pass</span>`;
+    const bc=x.hasError?'#E24B4A':x.isSlow?'#185FA5':'#639922';
+    const sb=tcBadge(x);
     const ssh=x.segTimeShare!=null?fp(x.segTimeShare):'—';
     const sshC=x.segTimeShare!=null?(x.segTimeShare>.75?'var(--amber)':x.segTimeShare<.25?'var(--blue)':'var(--text-2)'):'var(--text-3)';
     const crC=x.contentReadyTime!=null&&x.contentReadyTime>30?'var(--amber)':'var(--text-2)';
@@ -2938,7 +2968,7 @@ function matchesSegSpeed(s,v){
   return false;
 }
 function matchesSegTcStatus(s,v){
-  if(v==='pass')return!(s.tcHasError||s.tcIsSlow);
+  if(v==='pass')return!s.tcHasError;
   if(v==='error')return s.tcHasError;
   if(v==='slow')return s.tcIsSlow;
   return false;
@@ -3001,7 +3031,7 @@ function renderSegTable(){
       <td style="font-size:12px;font-variant-numeric:tabular-nums;">${fmt(s.tcTotal)}</td>
       <td style="font-weight:600;color:${sshC};font-size:12px;">${ssh}</td>
       <td>${s.tcIsSlow?`<span class="badge b-slow" style="font-size:9px;">slow</span>`:s.tcHasError?`<span class="badge b-err" style="font-size:9px;">error</span>`:`<span class="badge b-ok" style="font-size:9px;">pass</span>`}</td>
-      <td style="font-size:11px;font-family:var(--mono);">${s.tcHasError&&s.tcErrType?`${s.tcErrType==='slow'?'Slow processing':s.tcErrType}`:'—'}</td>`;
+      <td style="font-size:11px;font-family:var(--mono);">${s.tcHasError&&s.tcErrType?s.tcErrType:'—'}</td>`;
     tbody.appendChild(tr);
   });
 }
@@ -3019,7 +3049,7 @@ function detailHTML(x){
   const sb=x.totalTime||(sMax(x.segTimes)||1);
   const bars=[
     x.contentTime!=null?`<div class="bar-row"><div class="bar-lbl">request content</div><div class="bar-bg"><div class="bar-fill" style="width:${Math.round(x.contentTime/sb*100)}%;background:var(--blue);"></div></div><div class="bar-val">${fmt(x.contentTime)}</div></div>`:'',
-    ...x.segTimes.map((t,i)=>`<div class="bar-row"><div class="bar-lbl">seg ${i}${i===0?' ★':''}</div><div class="bar-bg"><div class="bar-fill" style="width:${Math.round(t/sb*100)}%;background:${i===0?'var(--green)':'var(--green-mid)'};"></div></div><div class="bar-val">${fmt(t)}</div></div>`),
+    ...x.segTimes.map((t,i)=>`<div class="bar-row"><div class="bar-lbl">seg ${x.segNums[i]}${x.segNums[i]===0?' ★':''}</div><div class="bar-bg"><div class="bar-fill" style="width:${Math.round(t/sb*100)}%;background:${x.segNums[i]===0?'var(--green)':'var(--green-mid)'};"></div></div><div class="bar-val">${fmt(t)}</div></div>`),
     x.totalTime!=null?`<div class="bar-row"><div class="bar-lbl" style="font-weight:700;">total</div><div class="bar-bg"><div class="bar-fill" style="width:100%;background:var(--text-3);"></div></div><div class="bar-val" style="font-weight:700;">${fmt(x.totalTime)}</div></div>`:''
   ].filter(Boolean).join('');
   const errs=x.allErrors.map(e=>`<div class="err-box">[${e.op}] ${String(e.msg).replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>`).join('');
